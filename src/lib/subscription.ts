@@ -18,14 +18,24 @@ export async function isAdminUser(userId: string): Promise<boolean> {
   return !!user?.email && ADMIN_EMAILS.has(user.email.toLowerCase());
 }
 
-/** Returns true if the user has an active Pro subscription (or is an admin) */
+/** Returns true if the user has an active Pro subscription, active referral trial, or is an admin */
 export async function isProUser(userId: string): Promise<boolean> {
   if (await isAdminUser(userId)) return true;
 
-  const sub = await prisma.subscription.findUnique({
-    where: { userId },
-    select: { status: true, currentPeriodEnd: true },
-  });
+  const [sub, user] = await Promise.all([
+    prisma.subscription.findUnique({
+      where: { userId },
+      select: { status: true, currentPeriodEnd: true },
+    }),
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { proTrialExpiresAt: true },
+    }),
+  ]);
+
+  // Active referral trial counts as Pro
+  if (user?.proTrialExpiresAt && user.proTrialExpiresAt > new Date()) return true;
+
   if (!sub) return false;
   if (sub.status !== "ACTIVE") return false;
   // Guard against expired periods that haven't been updated via webhook yet

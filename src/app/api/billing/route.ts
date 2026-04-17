@@ -10,12 +10,16 @@ export async function GET() {
   }
 
   const userId = session.user.id;
-  const [plan, usage, sub] = await Promise.all([
+  const [plan, usage, sub, user] = await Promise.all([
     getUserPlan(userId),
     getOrCreateUsage(userId),
     prisma.subscription.findUnique({
       where: { userId },
       select: { status: true, currentPeriodEnd: true, stripeCustomerId: true },
+    }),
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { proTrialExpiresAt: true },
     }),
   ]);
 
@@ -27,5 +31,6 @@ export async function GET() {
     subscriptionStatus: sub?.status ?? null,
     currentPeriodEnd: sub?.currentPeriodEnd?.toISOString() ?? null,
     hasStripeCustomer: !!sub?.stripeCustomerId,
+    proTrialExpiresAt: user?.proTrialExpiresAt?.toISOString() ?? null,
   });
 }

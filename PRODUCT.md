@@ -311,7 +311,34 @@
 
 ---
 
-### 16. Re-Fill from Previous Form
+### 16. Referral Program
+
+**Description:** Users earn 1 month of Pro free for each friend who signs up and uploads their first form. Both referrer and referred user get the trial.
+
+**User flow:**
+1. Visit `/dashboard/billing` → "Refer a Friend" section
+2. Copy unique referral link (e.g. `https://getformpilot.com/?ref=abc123`)
+3. Share with friends via copy button or Share button (Web Share API / fallback clipboard)
+4. Friend visits the link → referral code stored in cookie (30 days)
+5. Friend signs up and uploads their first form → both users get 1 month Pro trial
+6. Referral history on billing page shows who joined, status (Pending/Activated/Rewarded)
+
+**Acceptance criteria:**
+- `User.referralCode` generated lazily (8-char alphanumeric slug)
+- `User.proTrialExpiresAt` — when set and in the future, user is treated as Pro
+- `isProUser` checks `proTrialExpiresAt > now` in addition to Stripe subscription
+- `GET /api/referral` returns `{ code, link, totalReferred, totalActivated, monthsEarned, referrals[] }`
+- Landing page `?ref=CODE` stores code in `fp_ref` cookie (30-day, httpOnly)
+- On first dashboard load: referral cookie links new user to referrer
+- On first form upload by referred user: both get `proTrialExpiresAt = now + 30 days`
+- Referrer can earn unlimited monthly extensions (stacks by extending expiry)
+- Referred user only gets one trial (idempotent — checks formCount === 1)
+- Self-referral blocked (`referrerId !== session.user.id`)
+- Billing page shows referral card with copy link, share button, stats, and referral history table
+
+---
+
+### 17. Re-Fill from Previous Form
 
 **Description:** When uploading a new form of the same type, offer to re-fill values from a previously completed form.
 

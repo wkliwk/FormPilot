@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
+import ReferralCard from "@/components/ReferralCard";
 
 interface BillingInfo {
   plan: "free" | "pro";
@@ -12,6 +13,16 @@ interface BillingInfo {
   subscriptionStatus: string | null;
   currentPeriodEnd: string | null;
   hasStripeCustomer: boolean;
+  proTrialExpiresAt?: string | null;
+}
+
+interface ReferralStats {
+  code: string;
+  link: string;
+  totalReferred: number;
+  totalActivated: number;
+  monthsEarned: number;
+  referrals: Array<{ email: string; joinedAt: string; activated: boolean; rewarded: boolean }>;
 }
 
 interface Invoice {
@@ -52,22 +63,24 @@ export default function BillingPage() {
   const [invoicesLoading, setInvoicesLoading] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [selectedPlan, setSelectedPlan] = useState<PlanChoice>("annual");
+  const [referral, setReferral] = useState<ReferralStats | null>(null);
 
   useEffect(() => {
-    fetch("/api/billing")
-      .then((r) => r.json())
-      .then((data: BillingInfo) => {
-        setBilling(data);
-        if (data.plan === "pro") {
-          setInvoicesLoading(true);
-          fetch("/api/billing/invoices")
-            .then((r) => r.json())
-            .then((d: { invoices: Invoice[] }) => setInvoices(d.invoices ?? []))
-            .catch(() => setInvoices([]))
-            .finally(() => setInvoicesLoading(false));
-        }
-      })
-      .finally(() => setLoading(false));
+    Promise.all([
+      fetch("/api/billing").then((r) => r.json()),
+      fetch("/api/referral").then((r) => r.ok ? r.json() : null),
+    ]).then(([billingData, referralData]: [BillingInfo, ReferralStats | null]) => {
+      setBilling(billingData);
+      if (referralData) setReferral(referralData);
+      if (billingData.plan === "pro") {
+        setInvoicesLoading(true);
+        fetch("/api/billing/invoices")
+          .then((r) => r.json())
+          .then((d: { invoices: Invoice[] }) => setInvoices(d.invoices ?? []))
+          .catch(() => setInvoices([]))
+          .finally(() => setInvoicesLoading(false));
+      }
+    }).finally(() => setLoading(false));
   }, []);
 
   async function handleUpgrade(plan: PlanChoice = selectedPlan) {
@@ -332,6 +345,19 @@ export default function BillingPage() {
                   </button>
                 </div>
               </div>
+            )}
+
+            {/* Referral program */}
+            {referral && (
+              <ReferralCard
+                referralCode={referral.code}
+                referralCount={referral.totalReferred}
+                bonusForms={0}
+                totalActivated={referral.totalActivated}
+                monthsEarned={referral.monthsEarned}
+                referrals={referral.referrals}
+                proTrialExpiresAt={billing.proTrialExpiresAt}
+              />
             )}
 
             {/* Invoice history (Pro users) */}

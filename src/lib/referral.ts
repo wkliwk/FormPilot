@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 
 export const REFERRAL_BONUS_PER_REFERRAL = 1;
 export const REFERRAL_MAX_BONUS = 5;
+export const REFERRAL_TRIAL_DAYS = 30;
 
 /** Generates a short alphanumeric referral code. */
 function generateCode(): string {
@@ -38,6 +39,17 @@ export async function getUserByReferralCode(code: string): Promise<string | null
 }
 
 /**
+ * Extends a user's Pro trial by REFERRAL_TRIAL_DAYS from today (or from current expiry if later).
+ * Safe to call multiple times — always pushes the expiry forward.
+ */
+export async function grantProTrial(userId: string): Promise<void> {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { proTrialExpiresAt: true } });
+  const base = user?.proTrialExpiresAt && user.proTrialExpiresAt > new Date() ? user.proTrialExpiresAt : new Date();
+  const newExpiry = new Date(base.getTime() + REFERRAL_TRIAL_DAYS * 24 * 60 * 60 * 1000);
+  await prisma.user.update({ where: { id: userId }, data: { proTrialExpiresAt: newExpiry } });
+}
+
+/**
  * Grants a referral bonus to the referrer when a referred user uploads their first form.
  * Idempotent: uses the referred user's referredBy field; only grants once (checks existing forms count).
  */
@@ -71,6 +83,12 @@ export async function grantReferralBonus(referredUserId: string): Promise<void> 
       data: { bonusForms: REFERRAL_MAX_BONUS },
     });
   }
+
+  // Grant Pro trial to both referrer and referred user
+  await Promise.all([
+    grantProTrial(referrerId),
+    grantProTrial(referredUserId),
+  ]);
 }
 
 const COMPLETION_BONUS = 2;
@@ -121,4 +139,57 @@ export async function getReferralStats(userId: string): Promise<{ count: number;
     prisma.usageCount.findUnique({ where: { userId }, select: { bonusForms: true } }),
   ]);
   return { count, bonusForms: usage?.bonusForms ?? 0 };
+}
+
+export interface ReferralEntry {
+  email: string; // obfuscated, e.g. j***@gmail.com
+  joinedAt: string; // ISO string
+  activated: boolean; // has uploaded at least one form
+  rewarded: boolean; // ReferralReward row exists
+}
+
+/** Returns full referral stats and history for /api/referral */
+export async function getFullReferralStats(userId: string): Promise<{
+  code: string;
+  link: string;
+  totalReferred: number;
+  totalActivated: number;
+  monthsEarned: number;
+  referrals: ReferralEntry[];
+}> {
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "https://getformpilot.com";
+  const [code, referredUsers, rewards] = await Promise.all([
+    getOrCreateReferralCode(userId),
+    prisma.user.findMany({
+      where: { referredBy: userId },
+      select: { id: true, email: true, createdAt: true, forms: { select: { id: true }, take: 1 } },
+      orderBy: { createdAt: "desc" },
+    }),
+    prisma.referralReward.findMany({ where: { referrerId: userId }, select: { refereeId: true } }),
+  ]);
+
+  const rewardedSet = new Set(rewards.map((r) => r.refereeId));
+
+  const referrals: ReferralEntry[] = referredUsers.map((u) => {
+    const [local, domain] = u.email.split("@");
+    const obfuscated = `${local[0]}***@${domain}`;
+    return {
+      email: obfuscated,
+      joinedAt: u.createdAt.toISOString(),
+      activated: u.forms.length > 0,
+      rewarded: rewardedSet.has(u.id),
+    };
+  });
+
+  const totalActivated = referrals.filter((r) => r.activated).length;
+  const monthsEarned = rewards.length;
+
+  return {
+    code,
+    link: `${appUrl}/?ref=${code}`,
+    totalReferred: referrals.length,
+    totalActivated,
+    monthsEarned,
+    referrals,
+  };
 }

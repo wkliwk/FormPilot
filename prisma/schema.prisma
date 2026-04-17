@@ -24,6 +24,7 @@ model User {
   drip2SentAt              DateTime? // Welcome drip email 2 (T+48h profile nudge) sent at
   drip3SentAt              DateTime? // Welcome drip email 3 (T+7d re-engage) sent at
   copilotEnabled           Boolean   @default(true) // AI co-pilot ghost text suggestions while typing
+  proTrialExpiresAt        DateTime? // Set when user earns a referral Pro trial; treat as Pro while > now
 
   accounts     Account[]
   sessions     Session[]
