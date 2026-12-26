@@ -3,6 +3,8 @@ import { prisma } from "@/lib/prisma";
 export const REFERRAL_BONUS_PER_REFERRAL = 1;
 export const REFERRAL_MAX_BONUS = 5;
 export const REFERRAL_TRIAL_DAYS = 30;
+/** Lifetime cap on how many referees can earn a Pro trial (and bonus form) for one referrer. */
+export const REFERRAL_MAX_TRIAL_REFERRALS = 5;
 
 /** Generates a short alphanumeric referral code. */
 function generateCode(): string {
@@ -50,8 +52,12 @@ export async function grantProTrial(userId: string): Promise<void> {
 }
 
 /**
- * Grants a referral bonus to the referrer when a referred user uploads their first form.
- * Idempotent: uses the referred user's referredBy field; only grants once (checks existing forms count).
+ * Grants a referral bonus (+1 bonus form and a Pro trial for both users) when a referred user
+ * uploads their first form.
+ *
+ * Idempotent per referee via the ReferralTrialGrant ledger (unique refereeId). The ledger row is
+ * persisted and never removed on form deletion, so delete + re-upload cannot re-fire the reward.
+ * Each referrer can earn at most REFERRAL_MAX_TRIAL_REFERRALS grants over their lifetime.
  */
 export async function grantReferralBonus(referredUserId: string): Promise<void> {
   const user = await prisma.user.findUnique({
@@ -61,10 +67,22 @@ export async function grantReferralBonus(referredUserId: string): Promise<void> 
   if (!user?.referredBy) return;
 
   const referrerId = user.referredBy;
+  if (referrerId === referredUserId) return; // self-referral
 
-  // Idempotency: only grant if the referred user has exactly 1 form (the one just uploaded)
-  const formCount = await prisma.form.count({ where: { userId: referredUserId } });
-  if (formCount !== 1) return; // already got credit for this referral
+  // Claim the reward first: the unique refereeId makes concurrent/repeat calls no-ops
+  try {
+    await prisma.referralTrialGrant.create({ data: { referrerId, refereeId: referredUserId } });
+  } catch (err) {
+    if ((err as { code?: string }).code === "P2002") return; // already rewarded
+    throw err;
+  }
+
+  // Lifetime cap per referrer: roll back the claim if over the cap
+  const granted = await prisma.referralTrialGrant.count({ where: { referrerId } });
+  if (granted > REFERRAL_MAX_TRIAL_REFERRALS) {
+    await prisma.referralTrialGrant.delete({ where: { refereeId: referredUserId } });
+    return;
+  }
 
   // Apply bonus, capped at REFERRAL_MAX_BONUS
   await prisma.usageCount.upsert({

@@ -230,6 +230,7 @@
 
 **Acceptance criteria:**
 - Free: 5 forms/month, quota resets monthly
+- Deleting a form does NOT refund monthly quota (prevents upload/delete loops from bypassing the limit; **proposed rule, needs owner confirmation**)
 - Pro: unlimited forms
 - Stripe checkout for upgrade
 - Billing portal for subscription management
@@ -331,8 +332,8 @@
 - Landing page `?ref=CODE` stores code in `fp_ref` cookie (30-day, httpOnly)
 - On first dashboard load: referral cookie links new user to referrer
 - On first form upload by referred user: both get `proTrialExpiresAt = now + 30 days`
-- Referrer can earn unlimited monthly extensions (stacks by extending expiry)
-- Referred user only gets one trial (idempotent — checks formCount === 1)
+- Referrer can earn at most 5 referral rewards over their lifetime (max 150 days of trial, +5 bonus forms); further referees get nothing (**proposed rule, needs owner confirmation**)
+- Each referee triggers the reward at most once, tracked by a persisted `ReferralTrialGrant` ledger row (unique per referee) rather than the current form count; deleting and re-uploading forms never re-fires it
 - Self-referral blocked (`referrerId !== session.user.id`)
 - Billing page shows referral card with copy link, share button, stats, and referral history table
 

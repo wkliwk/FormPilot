@@ -217,6 +217,16 @@ model ReferralReward {
   @@index([referrerId])
 }
 
+// Ledger of upload-triggered referral trial grants: one per referee, never deleted when forms are deleted
+model ReferralTrialGrant {
+  id         String   @id @default(cuid())
+  referrerId String
+  refereeId  String   @unique
+  createdAt  DateTime @default(now())
+
+  @@index([referrerId])
+}
+
 model FormTemplate {
   id           String    @id @default(cuid())
   userId       String

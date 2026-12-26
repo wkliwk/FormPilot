@@ -10,7 +10,7 @@ import FormCompletedEmail from "@/emails/FormCompletedEmail";
 import type { FormField } from "@/lib/ai/analyze-form";
 import { z } from "zod";
 import * as React from "react";
-import { resetMonthlyUsage, getOrCreateUsage } from "@/lib/subscription";
+import { resetMonthlyUsage } from "@/lib/subscription";
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? "https://getformpilot.com";
 
@@ -68,14 +68,8 @@ export async function DELETE(
 
     await prisma.form.delete({ where: { id } });
 
-    // Decrement monthly usage so the user gets their slot back
-    const usage = await getOrCreateUsage(session.user.id);
-    if (usage.formsThisMonth > 0) {
-      await prisma.usageCount.update({
-        where: { userId: session.user.id },
-        data: { formsThisMonth: { decrement: 1 }, updatedAt: new Date() },
-      });
-    }
+    // Intentionally NO quota refund: deleting a form must not give the upload slot back,
+    // otherwise an upload/delete loop gives unlimited AI analyses on the free plan (#439).
 
     return NextResponse.json({ success: true }, { status: 200 });
   } catch (err) {
