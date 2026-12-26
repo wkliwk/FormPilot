@@ -157,10 +157,12 @@ export async function fillPDF(
       const wrote = writeField(pdfField, match.value);
       if (wrote) {
         filled++;
-        const via = altText && normalize(altText) !== normalize(pdfName) ? ` (via altText: "${altText}")` : "";
-        console.log(`[fillPDF] matched "${pdfName}"${via} → "${match.label}" = "${match.value}"`);
+        // Never log the field value (user PII). Log names, match type and length only.
+        const valueLength = match.value.length;
+        const via = altText && normalize(altText) !== normalize(pdfName) ? "altText" : "name";
+        console.log(`[fillPDF] matched "${pdfName}" via ${via} → "${match.label}" (valueLength=${valueLength})`);
       } else {
-        unmatched.push(`${pdfName} (type mismatch for value "${match.value}")`);
+        unmatched.push(`${pdfName} (type mismatch, valueLength=${match.value.length})`);
       }
     } else {
       unmatched.push(altText ? `${pdfName} / "${altText}"` : pdfName);

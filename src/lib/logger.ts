@@ -16,6 +16,22 @@ interface LogEntry {
   [key: string]: unknown;
 }
 
+/** Strip query string, fragment and credentials from a URL so tokens never reach logs. */
+export function redactUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    return `${u.protocol}//${u.host}${u.pathname}`;
+  } catch {
+    return "[invalid-url]";
+  }
+}
+
+/** Redact URL query/fragment inside free text, then truncate. */
+export function redactMessage(message: string, maxLength = 200): string {
+  const cleaned = message.replace(/https?:\/\/[^\s"'<>)]+/gi, (m) => redactUrl(m));
+  return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength)}…` : cleaned;
+}
+
 const isDev = process.env.NODE_ENV === "development";
 
 function emit(entry: LogEntry): void {
