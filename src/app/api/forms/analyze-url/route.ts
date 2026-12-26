@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { canUploadForm, incrementFormUsage } from "@/lib/subscription";
 import { log } from "@/lib/logger";
 import { z } from "zod";
+import { assertPublicHttpUrl, safeFetch, UnsafeUrlError } from "@/lib/safe-fetch";
 
 export const maxDuration = 60;
 
@@ -31,26 +32,6 @@ function checkUrlRateLimit(userId: string): { allowed: boolean; retryAfter?: num
   return { allowed: true };
 }
 
-// SSRF protection: reject private/loopback IP ranges and localhost
-const BLOCKED_HOSTNAME_RE =
-  /^(localhost|127\.\d+\.\d+\.\d+|::1|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|0\.0\.0\.0)$/i;
-
-function isSafeUrl(raw: string): boolean {
-  try {
-    const u = new URL(raw);
-    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
-    if (BLOCKED_HOSTNAME_RE.test(u.hostname)) return false;
-    // Block numeric IPs that look private (simple heuristic)
-    if (/^\d+\.\d+\.\d+\.\d+$/.test(u.hostname)) {
-      // Only allow public IPs — for simplicity, block all numeric IPs to avoid SSRF
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 const bodySchema = z.object({
   url: z.string().url().max(2048),
 });
@@ -69,8 +50,13 @@ export async function POST(req: NextRequest) {
 
   const { url } = parsed.data;
 
-  if (!isSafeUrl(url)) {
-    return NextResponse.json({ error: "URL not allowed" }, { status: 400 });
+  try {
+    await assertPublicHttpUrl(url);
+  } catch (err) {
+    if (err instanceof UnsafeUrlError) {
+      return NextResponse.json({ error: "URL not allowed" }, { status: 400 });
+    }
+    throw err;
   }
 
   // Check monthly quota
@@ -96,14 +82,18 @@ export async function POST(req: NextRequest) {
   // Fetch the page HTML server-side
   let html: string;
   try {
-    const fetchRes = await fetch(url, {
-      headers: {
-        "User-Agent": "FormPilot/1.0 (form-field-analysis; https://getformpilot.com)",
-        "Accept": "text/html,application/xhtml+xml",
-        "Accept-Language": "en-US,en;q=0.9",
+    // Validates the URL and every redirect hop; body capped at 512 KB to avoid runaway prompts
+    const fetchRes = await safeFetch(url, {
+      init: {
+        headers: {
+          "User-Agent": "FormPilot/1.0 (form-field-analysis; https://getformpilot.com)",
+          "Accept": "text/html,application/xhtml+xml",
+          "Accept-Language": "en-US,en;q=0.9",
+        },
       },
-      signal: AbortSignal.timeout(10_000),
-      redirect: "follow",
+      maxRedirects: 3,
+      timeoutMs: 10_000,
+      maxBytes: 512 * 1024,
     });
     if (!fetchRes.ok) {
       return NextResponse.json(
@@ -118,10 +108,11 @@ export async function POST(req: NextRequest) {
         { status: 422 }
       );
     }
-    // Cap at 512 KB to avoid runaway prompts
-    const buf = await fetchRes.arrayBuffer();
-    html = new TextDecoder("utf-8", { fatal: false }).decode(buf.slice(0, 512 * 1024));
+    html = new TextDecoder("utf-8", { fatal: false }).decode(fetchRes.body);
   } catch (err) {
+    if (err instanceof UnsafeUrlError) {
+      return NextResponse.json({ error: "URL not allowed" }, { status: 400 });
+    }
     if (err instanceof Error && err.name === "TimeoutError") {
       return NextResponse.json({ error: "The page took too long to respond." }, { status: 422 });
     }

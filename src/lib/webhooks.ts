@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import crypto from "crypto";
+import { safeFetch } from "@/lib/safe-fetch";
 
 interface WebhookPayload {
   event: "form.completed";
@@ -30,21 +31,24 @@ export async function fireWebhooks(userId: string, payload: WebhookPayload): Pro
 
   const body = JSON.stringify(payload);
 
-  // Fire all webhooks in parallel, don't await results
-  for (const webhook of webhooks) {
-    const signature = signPayload(body, webhook.secret);
-
-    fetch(webhook.url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-FormPilot-Signature": signature,
-        "X-FormPilot-Event": "form.completed",
-      },
-      body,
-      signal: AbortSignal.timeout(10_000), // 10s timeout
-    }).catch(() => {
-      // Silently ignore delivery failures — fire-and-forget in v1
-    });
-  }
+  // Deliver in parallel. Every URL is re-validated at send time (SSRF guard), redirects
+  // are never followed, and failures are ignored. Callers do not await this function.
+  await Promise.allSettled(
+    webhooks.map((webhook) =>
+      safeFetch(webhook.url, {
+        init: {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-FormPilot-Signature": signPayload(body, webhook.secret),
+            "X-FormPilot-Event": "form.completed",
+          },
+          body,
+        },
+        maxRedirects: 0,
+        timeoutMs: 10_000,
+        maxBytes: 64 * 1024,
+      })
+    )
+  );
 }

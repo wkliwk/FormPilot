@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { isProUser } from "@/lib/subscription";
 import { z } from "zod";
 import crypto from "crypto";
+import { assertPublicHttpUrl, UnsafeUrlError } from "@/lib/safe-fetch";
 
 const MAX_WEBHOOKS = 5;
 
@@ -49,6 +50,15 @@ export async function POST(req: NextRequest) {
   const parsed = createSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid URL" }, { status: 400 });
+  }
+
+  try {
+    await assertPublicHttpUrl(parsed.data.url);
+  } catch (err) {
+    if (err instanceof UnsafeUrlError) {
+      return NextResponse.json({ error: "URL not allowed" }, { status: 400 });
+    }
+    throw err;
   }
 
   // Check limit
