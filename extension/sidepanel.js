@@ -70,24 +70,24 @@ document.addEventListener("visibilitychange", () => {
 scanBtn.addEventListener("click", async () => {
   scanBtn.disabled = true;
   scanBtn.textContent = "Scanning...";
-  fieldList.innerHTML = '<div class="loading"><div class="spinner"></div>Scanning form fields...</div>';
+  showLoading("Scanning form fields...");
 
   chrome.runtime.sendMessage({ type: "GET_FIELDS" }, async (response) => {
     if (response?.error) {
-      fieldList.innerHTML = `<div class="error-msg">Could not scan this page. Try refreshing it, then click Scan again.</div>`;
+      showMessage("error-msg", "Could not scan this page. Try refreshing it, then click Scan again.");
       scanBtn.disabled = false;
       scanBtn.textContent = "Scan Form Fields";
       return;
     }
     if (!response?.fields || response.fields.length === 0) {
-      fieldList.innerHTML = '<div class="empty">No form fields found on this page.</div>';
+      showMessage("empty", "No form fields found on this page.");
       scanBtn.disabled = false;
       scanBtn.textContent = "Scan Form Fields";
       return;
     }
 
     currentFields = response.fields;
-    fieldList.innerHTML = '<div class="loading"><div class="spinner"></div>Analyzing fields with AI...</div>';
+    showLoading("Analyzing fields with AI...");
 
     const selectedLang = langSelect.value;
 
@@ -99,7 +99,7 @@ scanBtn.addEventListener("click", async () => {
         scanBtn.textContent = "Re-scan";
 
         if (!result?.success) {
-          fieldList.innerHTML = `<div class="error-msg">${result?.error || "Analysis failed. Please try again."}</div>`;
+          showMessage("error-msg", result?.error || "Analysis failed. Please try again.");
           return;
         }
 
@@ -127,10 +127,10 @@ scanBtn.addEventListener("click", async () => {
 autofillBtn.addEventListener("click", () => {
   const fieldsWithValues = analysisResult.filter((f) => f.value);
   if (fieldsWithValues.length === 0) {
-    fieldList.insertAdjacentHTML(
-      "afterbegin",
-      '<div class="error-msg">No autofill values available. Set up your profile first.</div>'
-    );
+    const msg = document.createElement("div");
+    msg.className = "error-msg";
+    msg.textContent = "No autofill values available. Set up your profile first.";
+    fieldList.prepend(msg);
     return;
   }
 
@@ -158,31 +158,25 @@ autofillBtn.addEventListener("click", () => {
 });
 
 function showFillSummary(stats) {
-  const { filled, updatedAfterReaction, skipped, skippedFields } = stats;
-  const parts = [`${filled} field${filled !== 1 ? "s" : ""} filled`];
-  if (updatedAfterReaction > 0) {
-    parts.push(`${updatedAfterReaction} updated after page reaction`);
-  }
-  if (skipped > 0) {
-    parts.push(`${skipped} skipped`);
-  }
-
-  let detailHtml = "";
-  if (skippedFields && skippedFields.length > 0) {
-    const items = skippedFields
-      .map((f) => `<li><strong>${f.label}</strong>: ${f.reason}</li>`)
-      .join("");
-    detailHtml = `<ul class="fill-skipped-list">${items}</ul>`;
-  }
-
   const existing = document.getElementById("fill-summary");
   if (existing) existing.remove();
+  fieldList.insertAdjacentElement("beforebegin", FormPilotShared.buildFillSummary(document, stats));
+}
 
-  const summary = document.createElement("div");
-  summary.id = "fill-summary";
-  summary.className = "fill-summary";
-  summary.innerHTML = `<div class="fill-summary-line">${parts.join(" · ")}</div>${detailHtml}`;
-  fieldList.insertAdjacentElement("beforebegin", summary);
+function showMessage(className, text) {
+  const div = document.createElement("div");
+  div.className = className;
+  div.textContent = text;
+  fieldList.replaceChildren(div);
+}
+
+function showLoading(text) {
+  const div = document.createElement("div");
+  div.className = "loading";
+  const spinner = document.createElement("div");
+  spinner.className = "spinner";
+  div.append(spinner, document.createTextNode(text));
+  fieldList.replaceChildren(div);
 }
 
 // Clear highlights
@@ -192,7 +186,7 @@ clearBtn.addEventListener("click", () => {
       chrome.tabs.sendMessage(tabs[0].id, { type: "CLEAR_HIGHLIGHTS" });
     }
   });
-  fieldList.innerHTML = "";
+  fieldList.replaceChildren();
   const summary = document.getElementById("fill-summary");
   if (summary) summary.remove();
   autofillBtn.style.display = "none";
@@ -224,6 +218,7 @@ settingsToggle.addEventListener("click", () => {
 apiUrlSave.addEventListener("click", () => {
   const url = apiUrlInput.value.trim().replace(/\/$/, "");
   if (!url) return;
+  if (isApiUrlRejected(url)) return;
   chrome.runtime.sendMessage({ type: "SET_API_BASE", url }, (res) => {
     apiUrlStatus.textContent = res?.success ? "Saved. Reload to apply." : "Failed to save.";
     updateLoginLink(url);
@@ -240,8 +235,17 @@ apiUrlReset.addEventListener("click", () => {
   });
 });
 
+// Allow-list check is authoritative in the background script; this is early UX feedback.
+function isApiUrlRejected(url) {
+  const allowDev = !("update_url" in chrome.runtime.getManifest());
+  if (FormPilotShared.normalizeApiBase(url, allowDev)) return false;
+  apiUrlStatus.textContent = "URL not allowed.";
+  setTimeout(() => { apiUrlStatus.textContent = ""; }, 3000);
+  return true;
+}
+
 function updateLoginLink(baseUrl) {
-  if (loginLink) loginLink.href = `${baseUrl}/login`;
+  if (loginLink && FormPilotShared.normalizeApiBase(baseUrl, true)) loginLink.href = `${baseUrl}/login`;
 }
 
 // Load current API URL for login link on startup
@@ -250,24 +254,5 @@ chrome.runtime.sendMessage({ type: "GET_API_BASE" }, (res) => {
 });
 
 function renderFields(fields) {
-  fieldList.innerHTML = "";
-
-  fields.forEach((field) => {
-    const confClass =
-      field.confidence > 0.8 ? "high" : field.confidence > 0.5 ? "medium" : "low";
-
-    const card = document.createElement("div");
-    card.className = "field-card";
-    card.innerHTML = `
-      <div class="field-card-header">
-        <span class="field-label">${field.label}</span>
-        <span class="field-type">${field.type}</span>
-      </div>
-      <div class="field-explanation">${field.explanation}</div>
-      <div class="field-example"><strong>Example:</strong> ${field.example}</div>
-      ${field.commonMistakes ? `<div class="field-mistakes">Common mistake: ${field.commonMistakes}</div>` : ""}
-      ${field.value ? `<div style="margin-top:6px"><span class="confidence ${confClass}">${field.value} (${Math.round((field.confidence || 0) * 100)}%)</span></div>` : ""}
-    `;
-    fieldList.appendChild(card);
-  });
+  fieldList.replaceChildren(...fields.map((f) => FormPilotShared.buildFieldCard(document, f)));
 }

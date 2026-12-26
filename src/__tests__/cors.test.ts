@@ -54,6 +54,49 @@ describe("buildCorsHeaders", () => {
   });
 });
 
+describe("extension origin allow-list", () => {
+  const env = process.env as Record<string, string | undefined>;
+  const original = { ids: env.EXTENSION_IDS, node: env.NODE_ENV };
+
+  afterEach(() => {
+    if (original.ids === undefined) delete env.EXTENSION_IDS;
+    else env.EXTENSION_IDS = original.ids;
+    env.NODE_ENV = original.node;
+  });
+
+  it("allows only listed IDs when EXTENSION_IDS is set", () => {
+    env.EXTENSION_IDS = "goodid, otherid";
+    expect(buildCorsHeaders("chrome-extension://goodid")).not.toBeNull();
+    expect(buildCorsHeaders("chrome-extension://otherid")).not.toBeNull();
+    expect(buildCorsHeaders("chrome-extension://unknownid")).toBeNull();
+  });
+
+  it("does not match IDs by prefix", () => {
+    env.EXTENSION_IDS = "goodid";
+    expect(buildCorsHeaders("chrome-extension://goodid2")).toBeNull();
+  });
+
+  it("returns no ACAO header for an unknown extension via withCors", () => {
+    env.EXTENSION_IDS = "goodid";
+    const req = makeRequest("chrome-extension://evil");
+    const result = withCors(NextResponse.json({ ok: true }), req);
+    expect(result.headers.get("Access-Control-Allow-Origin")).toBeNull();
+    expect(result.headers.get("Access-Control-Allow-Credentials")).toBeNull();
+  });
+
+  it("denies every extension in production when EXTENSION_IDS is unset", () => {
+    delete env.EXTENSION_IDS;
+    env.NODE_ENV = "production";
+    expect(buildCorsHeaders("chrome-extension://anything")).toBeNull();
+  });
+
+  it("allows any extension outside production when EXTENSION_IDS is unset", () => {
+    delete env.EXTENSION_IDS;
+    env.NODE_ENV = "development";
+    expect(buildCorsHeaders("chrome-extension://anything")).not.toBeNull();
+  });
+});
+
 describe("handleCorsPreFlight", () => {
   it("returns 204 for an allowed extension origin", async () => {
     const req = makeRequest("chrome-extension://abc123");
