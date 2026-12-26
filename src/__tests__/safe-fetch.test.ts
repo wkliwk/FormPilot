@@ -1,13 +1,15 @@
 import { lookup } from "dns/promises";
+import { pinnedRequest } from "@/lib/pinned-request";
 import { assertPublicHttpUrl, isBlockedIp, safeFetch, UnsafeUrlError } from "@/lib/safe-fetch";
 
 jest.mock("dns/promises", () => ({ lookup: jest.fn() }));
+jest.mock("@/lib/pinned-request", () => ({ pinnedRequest: jest.fn() }));
 const lookupMock = lookup as unknown as jest.Mock;
 
-const fetchMock = jest.fn();
+// Stand-in for the pinned transport: (url, target, init, signal) => Response
+const fetchMock = pinnedRequest as unknown as jest.Mock;
 beforeEach(() => {
   jest.resetAllMocks();
-  global.fetch = fetchMock as unknown as typeof fetch;
   lookupMock.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
 });
 
@@ -86,12 +88,59 @@ describe("safeFetch", () => {
   const html = () => new Response("<form></form>", { status: 200, headers: { "content-type": "text/html" } });
   const redirect = (to: string, status = 302) => new Response(null, { status, headers: { location: to } });
 
-  it("fetches a public URL with redirect manual", async () => {
+  it("fetches a public URL, pinned to the validated address", async () => {
     fetchMock.mockResolvedValueOnce(html());
     const r = await safeFetch("https://example.com/");
     expect(r.ok).toBe(true);
     expect(new TextDecoder().decode(r.body)).toBe("<form></form>");
-    expect(fetchMock.mock.calls[0][1].redirect).toBe("manual");
+    expect(fetchMock.mock.calls[0][0].toString()).toBe("https://example.com/");
+    expect(fetchMock.mock.calls[0][1]).toEqual({ address: "93.184.216.34", family: 4 });
+  });
+
+  describe("DNS rebinding", () => {
+    it("connects to the first validated IP; a later private DNS answer is never used", async () => {
+      lookupMock
+        .mockResolvedValueOnce([{ address: "93.184.216.34", family: 4 }])
+        .mockResolvedValue([{ address: "169.254.169.254", family: 4 }]);
+      fetchMock.mockResolvedValueOnce(html());
+      await safeFetch("https://rebind.example/");
+      expect(lookupMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][1]).toEqual({ address: "93.184.216.34", family: 4 });
+    });
+
+    it("pins IPv6 answers with family 6", async () => {
+      lookupMock.mockResolvedValue([{ address: "2606:2800:220:1::1", family: 6 }]);
+      fetchMock.mockResolvedValueOnce(html());
+      await safeFetch("https://v6.example/");
+      expect(fetchMock.mock.calls[0][1]).toEqual({ address: "2606:2800:220:1::1", family: 6 });
+    });
+
+    it("pins IP-literal URLs to the literal", async () => {
+      fetchMock.mockResolvedValueOnce(html());
+      await safeFetch("http://93.184.216.34/");
+      expect(lookupMock).not.toHaveBeenCalled();
+      expect(fetchMock.mock.calls[0][1]).toEqual({ address: "93.184.216.34", family: 4 });
+    });
+
+    it("re-resolves and re-pins each redirect hop independently", async () => {
+      lookupMock.mockImplementation(async (h: string) => [
+        { address: h === "b.example" ? "8.8.4.4" : "93.184.216.34", family: 4 },
+      ]);
+      fetchMock.mockResolvedValueOnce(redirect("https://b.example/")).mockResolvedValueOnce(html());
+      await safeFetch("https://a.example/");
+      expect(fetchMock.mock.calls[0][1].address).toBe("93.184.216.34");
+      expect(fetchMock.mock.calls[1][1].address).toBe("8.8.4.4");
+    });
+
+    it("rejects when a redirect hop resolves to a private address (first hop public)", async () => {
+      lookupMock.mockImplementation(async (h: string) => [
+        { address: h === "evil.example" ? "10.0.0.5" : "93.184.216.34", family: 4 },
+      ]);
+      fetchMock.mockResolvedValueOnce(redirect("https://evil.example/"));
+      await expect(safeFetch("https://a.example/")).rejects.toBeInstanceOf(UnsafeUrlError);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("blocks a redirect from a public host to a private IP", async () => {
