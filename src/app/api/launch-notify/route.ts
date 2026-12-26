@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { checkDbRateLimit } from "@/lib/db-rate-limit";
 
 const RATE_LIMIT_MAX = 3;
 const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000; // 1 hour
@@ -34,29 +35,11 @@ export async function POST(req: NextRequest) {
     req.headers.get("x-real-ip") ??
     "unknown";
   const key = `ip:${ip}:launch_notify`;
-  const now = new Date();
-  const windowStart = new Date(now.getTime() - RATE_LIMIT_WINDOW_MS);
-
-  const rl = await prisma.rateLimit.upsert({
-    where: { key },
-    update: {
-      count: { increment: 1 },
-      windowStart: { set: windowStart },
-      updatedAt: now,
-    },
-    create: {
-      key,
-      count: 1,
-      windowStart: now,
-    },
-  });
-
-  // If windowStart of the stored record is older than the window, this is a fresh window
-  const inWindow = rl.windowStart >= windowStart;
-  if (inWindow && rl.count > RATE_LIMIT_MAX) {
+  const rl = await checkDbRateLimit(key, RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_MS);
+  if (!rl.allowed) {
     return NextResponse.json(
       { error: "Too many requests. Please try again later." },
-      { status: 429 }
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
     );
   }
 

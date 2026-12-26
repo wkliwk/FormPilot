@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { extractTextFromBuffer, getPDFPageCount } from "@/lib/pdf/extract";
 import { analyzeFormFields } from "@/lib/ai/analyze-form";
-import { prisma } from "@/lib/prisma";
+import { checkDbRateLimit } from "@/lib/db-rate-limit";
 import { log } from "@/lib/logger";
 
 export const maxDuration = 60;
@@ -35,20 +35,11 @@ export async function POST(req: NextRequest) {
     req.headers.get("x-real-ip") ??
     "unknown";
   const key = `ip:${ip}:demo_upload`;
-  const now = new Date();
-  const windowStart = new Date(now.getTime() - RATE_LIMIT_WINDOW_MS);
-
-  const rl = await prisma.rateLimit.upsert({
-    where: { key },
-    update: { count: { increment: 1 }, windowStart: { set: windowStart }, updatedAt: now },
-    create: { key, count: 1, windowStart: now },
-  });
-
-  const inWindow = rl.windowStart >= windowStart;
-  if (inWindow && rl.count > RATE_LIMIT_MAX) {
+  const rl = await checkDbRateLimit(key, RATE_LIMIT_MAX, RATE_LIMIT_WINDOW_MS);
+  if (!rl.allowed) {
     return NextResponse.json(
       { error: "You've reached the demo upload limit. Sign up for unlimited access." },
-      { status: 429 }
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
     );
   }
 
