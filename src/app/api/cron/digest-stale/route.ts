@@ -132,3 +132,8 @@ export async function POST(req: NextRequest) {
   console.log(`[cron/digest-stale] sent=${sent} skipped=${skipped}`);
   return NextResponse.json({ sent, skipped });
 }
+
+// Vercel Cron invokes routes with GET; delegate to POST (same Bearer CRON_SECRET check, fail-closed).
+export async function GET(req: NextRequest) {
+  return POST(req);
+}

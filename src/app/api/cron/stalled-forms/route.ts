@@ -158,3 +158,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Internal error" }, { status: 500 });
   }
 }
+
+// Vercel Cron invokes routes with GET; delegate to POST (same Bearer CRON_SECRET check, fail-closed).
+export async function GET(req: NextRequest) {
+  return POST(req);
+}
