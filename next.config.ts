@@ -1,8 +1,12 @@
 import type { NextConfig } from "next";
 import { withSentryConfig } from "@sentry/nextjs";
+import { securityHeaders } from "./src/lib/security-headers";
 
 const nextConfig: NextConfig = {
   serverExternalPackages: ["pdf-parse", "mammoth"],
+  async headers() {
+    return [{ source: "/(.*)", headers: securityHeaders() }];
+  },
 };
 
 export default withSentryConfig(nextConfig, {
