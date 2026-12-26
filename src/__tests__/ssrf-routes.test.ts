@@ -2,6 +2,8 @@ import { NextRequest } from "next/server";
 import { lookup } from "dns/promises";
 
 jest.mock("dns/promises", () => ({ lookup: jest.fn() }));
+const fetchMock = jest.fn();
+jest.mock("@/lib/pinned-request", () => ({ pinnedRequest: (...a: unknown[]) => fetchMock(...a) }));
 jest.mock("@/lib/auth", () => ({ auth: jest.fn().mockResolvedValue({ user: { id: "u1" } }) }));
 jest.mock("@/lib/ai/provider-chain", () => ({ callTextAI: jest.fn() }));
 jest.mock("@/lib/api-error", () => ({ handleApiError: jest.fn() }));
@@ -25,8 +27,6 @@ import { fireWebhooks } from "@/lib/webhooks";
 import { prisma } from "@/lib/prisma";
 
 const lookupMock = lookup as unknown as jest.Mock;
-const fetchMock = jest.fn();
-
 const req = (path: string, url: string) =>
   new NextRequest(`http://app.test${path}`, {
     method: "POST",
@@ -38,7 +38,6 @@ beforeEach(() => {
   fetchMock.mockReset();
   lookupMock.mockReset();
   lookupMock.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
-  global.fetch = fetchMock as unknown as typeof fetch;
 });
 
 describe("analyze-url SSRF", () => {
@@ -99,7 +98,7 @@ describe("webhook registration and delivery SSRF", () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 302, headers: { location: "http://127.0.0.1/" } }));
     await fireWebhooks("u1", payload);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toBe("https://example.com/hook");
-    expect(fetchMock.mock.calls[0][1].redirect).toBe("manual");
+    expect(fetchMock.mock.calls[0][0].toString()).toBe("https://example.com/hook");
+    expect(fetchMock.mock.calls[0][1]).toEqual({ address: "93.184.216.34", family: 4 });
   });
 });

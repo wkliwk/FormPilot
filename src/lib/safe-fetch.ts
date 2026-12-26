@@ -1,13 +1,14 @@
 import { lookup } from "dns/promises";
 import { isIP } from "net";
+import { pinnedRequest, type PinnedTarget } from "@/lib/pinned-request";
 
 /**
  * SSRF guard: validate and fetch user-supplied URLs.
  *
- * Known limitation: DNS is resolved and validated here, then fetch() resolves
- * the name again when connecting (check-then-connect). A hostile DNS server
- * could answer differently the second time (DNS rebinding). Pinning the
- * validated IP into the connection (custom undici dispatcher) is a follow-up.
+ * The hostname is resolved exactly once per hop. Every returned address must be
+ * public, and the connection is then made to that validated IP (see
+ * pinned-request.ts), so a second, different DNS answer cannot be used to
+ * reach an internal address (DNS rebinding). Host/SNI keep the original name.
  */
 
 export class UnsafeUrlError extends Error {
@@ -105,11 +106,18 @@ export function isBlockedIp(raw: string): boolean {
   return true;
 }
 
+export interface ResolvedPublicUrl {
+  url: URL;
+  /** The validated address the connection must be pinned to. */
+  target: PinnedTarget;
+}
+
 /**
  * Parse and validate a URL: http(s) only, no credentials, and every address
- * the host resolves to must be public. Returns the parsed URL.
+ * the host resolves to must be public. Resolves DNS once and returns the
+ * validated address to connect to.
  */
-export async function assertPublicHttpUrl(raw: string): Promise<URL> {
+export async function resolvePublicHttpUrl(raw: string): Promise<ResolvedPublicUrl> {
   let url: URL;
   try {
     url = new URL(raw);
@@ -122,16 +130,17 @@ export async function assertPublicHttpUrl(raw: string): Promise<URL> {
   const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
   if (!host) throw new UnsafeUrlError();
 
-  if (isIP(host)) {
+  const literalFamily = isIP(host);
+  if (literalFamily) {
     if (isBlockedIp(host)) throw new UnsafeUrlError();
-    return url;
+    return { url, target: { address: host, family: literalFamily === 6 ? 6 : 4 } };
   }
 
   if (host === "localhost" || BLOCKED_HOST_SUFFIXES.some((s) => host.endsWith(s))) {
     throw new UnsafeUrlError();
   }
 
-  let addresses: { address: string }[];
+  let addresses: { address: string; family: number }[];
   try {
     addresses = await lookup(host, { all: true, verbatim: true });
   } catch {
@@ -140,11 +149,17 @@ export async function assertPublicHttpUrl(raw: string): Promise<URL> {
   if (addresses.length === 0 || addresses.some((a) => isBlockedIp(a.address))) {
     throw new UnsafeUrlError();
   }
-  return url;
+  const first = addresses[0];
+  return { url, target: { address: first.address, family: first.family === 6 ? 6 : 4 } };
+}
+
+/** Validate a URL (see resolvePublicHttpUrl) and return it. */
+export async function assertPublicHttpUrl(raw: string): Promise<URL> {
+  return (await resolvePublicHttpUrl(raw)).url;
 }
 
 export interface SafeFetchOptions {
-  init?: Omit<RequestInit, "redirect" | "signal">;
+  init?: { method?: string; headers?: HeadersInit; body?: string | Uint8Array | null };
   /** Max redirect hops to follow (each is re-validated). 0 = never follow. Default 3. */
   maxRedirects?: number;
   /** Overall timeout across all hops and body read. Default 10s. */
@@ -186,15 +201,16 @@ async function readCapped(res: Response, maxBytes: number): Promise<Uint8Array> 
   return out;
 }
 
-/** fetch() with SSRF validation on the first URL and on every redirect hop. */
+/** HTTP fetch with SSRF validation and IP pinning on the first URL and on every redirect hop. */
 export async function safeFetch(rawUrl: string, opts: SafeFetchOptions = {}): Promise<SafeFetchResult> {
   const { init, maxRedirects = 3, timeoutMs = 10_000, maxBytes = 512 * 1024 } = opts;
   const signal = AbortSignal.timeout(timeoutMs);
   let current = rawUrl;
 
   for (let hop = 0; ; hop++) {
-    const url = await assertPublicHttpUrl(current);
-    const res = await fetch(url.toString(), { ...init, redirect: "manual", signal });
+    // Resolve + validate once, then connect to exactly that IP (no second DNS lookup).
+    const { url, target } = await resolvePublicHttpUrl(current);
+    const res = await pinnedRequest(url, target, init ?? {}, signal);
 
     if (REDIRECT_STATUSES.has(res.status) && maxRedirects > 0) {
       const location = res.headers.get("location");
