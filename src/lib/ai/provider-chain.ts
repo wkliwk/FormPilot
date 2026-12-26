@@ -7,6 +7,7 @@
  * - Other transient errors (5xx, network): retry within provider before moving on
  * - Only if all providers fail does an error propagate to the caller
  */
+import { redactMessage } from "@/lib/logger";
 import Groq from "groq-sdk";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import Anthropic from "@anthropic-ai/sdk";
@@ -63,7 +64,7 @@ async function withProviderRetry<T>(fn: () => Promise<T>, providerName: string):
 
       const backoff = BACKOFF_MS[attempt] ?? 4000;
       console.warn(
-        `[ai-chain] ${providerName} transient error (attempt ${attempt + 1}/3), retrying in ${backoff}ms: ${err.message}`
+        `[ai-chain] ${providerName} transient error (attempt ${attempt + 1}/3), retrying in ${backoff}ms: ${redactMessage(err.message)}`
       );
       await new Promise<void>((r) => setTimeout(r, backoff));
     }
@@ -266,7 +267,7 @@ export async function callTextAI(
       }
       return text;
     } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
+      const reason = redactMessage(err instanceof Error ? err.message : String(err));
       const tag = isRateLimited(err) ? "rate-limited" : "error";
       console.warn(`[ai-chain] ${provider.name} ${tag} for "${context}": ${reason}`);
       failures.push({ provider: provider.name, reason });

@@ -4,7 +4,7 @@ import { callTextAI } from "@/lib/ai/provider-chain";
 import { handleApiError } from "@/lib/api-error";
 import { prisma } from "@/lib/prisma";
 import { canUploadForm, incrementFormUsage } from "@/lib/subscription";
-import { log } from "@/lib/logger";
+import { log, redactUrl, redactMessage } from "@/lib/logger";
 import { z } from "zod";
 
 export const maxDuration = 60;
@@ -125,7 +125,7 @@ export async function POST(req: NextRequest) {
     if (err instanceof Error && err.name === "TimeoutError") {
       return NextResponse.json({ error: "The page took too long to respond." }, { status: 422 });
     }
-    log.warn("URL fetch failed", { url, error: String(err) });
+    log.warn("URL fetch failed", { url: redactUrl(url), error: redactMessage(String(err)) });
     return NextResponse.json({ error: "Could not reach that URL." }, { status: 422 });
   }
 
@@ -167,7 +167,7 @@ ${stripped}`;
     if (!arr) throw new Error("No JSON array in extraction response");
     rawFields = JSON.parse(arr[0]);
   } catch (err) {
-    log.warn("URL field extraction failed", { url, error: String(err) });
+    log.warn("URL field extraction failed", { url: redactUrl(url), error: redactMessage(String(err)) });
     return NextResponse.json(
       { error: "Could not extract form fields from that page. Try a different URL." },
       { status: 422 }
