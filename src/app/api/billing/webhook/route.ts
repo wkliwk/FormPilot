@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getStripe } from "@/lib/stripe";
 import { prisma } from "@/lib/prisma";
 import { resetMonthlyUsage } from "@/lib/subscription";
+import { mapStripeStatus } from "@/lib/stripe-status";
 import { sendEmail } from "@/lib/email";
 import ProUpgradeEmail from "@/emails/ProUpgradeEmail";
 import PaymentFailedEmail from "@/emails/PaymentFailedEmail";
@@ -17,6 +18,25 @@ function getSubscriptionPeriodEnd(sub: Stripe.Subscription): Date | null {
     return new Date(firstItem.current_period_end * 1000);
   }
   return null;
+}
+
+/**
+ * Where-clause that only matches a subscription row whose last applied Stripe event
+ * is older than this one. Stripe `created` has 1s resolution, so terminal events
+ * (deleted) also win ties; everything else needs to be strictly newer.
+ */
+function notNewerThan(eventCreated: number, allowTie: boolean) {
+  const at = new Date(eventCreated * 1000);
+  return {
+    OR: [
+      { lastStripeEventAt: null },
+      { lastStripeEventAt: allowTie ? { lte: at } : { lt: at } },
+    ],
+  };
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  return typeof err === "object" && err !== null && (err as { code?: string }).code === "P2002";
 }
 
 export async function POST(req: NextRequest) {
@@ -38,6 +58,30 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
   }
 
+  // Idempotency: claim the event id first. A unique violation means it was already processed.
+  try {
+    await prisma.stripeEvent.create({ data: { id: event.id, type: event.type } });
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      return NextResponse.json({ received: true, duplicate: true });
+    }
+    console.error("[stripe-webhook] failed to record event", event.id, err);
+    return NextResponse.json({ error: "Webhook processing failed" }, { status: 500 });
+  }
+
+  try {
+    await handleEvent(event);
+  } catch (err) {
+    console.error("[stripe-webhook] handler failed", event.id, event.type, err);
+    // Release the claim so Stripe's retry can process the event again
+    await prisma.stripeEvent.delete({ where: { id: event.id } }).catch(() => { /* best-effort */ });
+    return NextResponse.json({ error: "Webhook processing failed" }, { status: 500 });
+  }
+
+  return NextResponse.json({ received: true });
+}
+
+async function handleEvent(event: Stripe.Event): Promise<void> {
   switch (event.type) {
     case "checkout.session.completed": {
       const session = event.data.object as Stripe.Checkout.Session;
@@ -53,21 +97,34 @@ export async function POST(req: NextRequest) {
       const stripeSub = await getStripe().subscriptions.retrieve(subscriptionId);
       const periodEnd = getSubscriptionPeriodEnd(stripeSub);
 
-      await prisma.subscription.upsert({
-        where: { userId },
-        create: {
-          userId,
-          stripeCustomerId: session.customer as string,
-          stripeSubscriptionId: subscriptionId,
-          status: "ACTIVE",
-          ...(periodEnd ? { currentPeriodEnd: periodEnd } : {}),
-        },
-        update: {
-          stripeSubscriptionId: subscriptionId,
-          status: "ACTIVE",
-          ...(periodEnd ? { currentPeriodEnd: periodEnd } : {}),
-        },
-      });
+      const eventAt = new Date(event.created * 1000);
+      const existing = await prisma.subscription.findUnique({ where: { userId } });
+      if (!existing) {
+        await prisma.subscription.create({
+          data: {
+            userId,
+            stripeCustomerId: session.customer as string,
+            stripeSubscriptionId: subscriptionId,
+            status: "ACTIVE",
+            lastStripeEventAt: eventAt,
+            ...(periodEnd ? { currentPeriodEnd: periodEnd } : {}),
+          },
+        });
+      } else {
+        const applied = await prisma.subscription.updateMany({
+          where: { userId, ...notNewerThan(event.created, false) },
+          data: {
+            stripeSubscriptionId: subscriptionId,
+            status: "ACTIVE",
+            lastStripeEventAt: eventAt,
+            ...(periodEnd ? { currentPeriodEnd: periodEnd } : {}),
+          },
+        });
+        if (applied.count === 0) {
+          console.log("[stripe-webhook] ignoring stale checkout.session.completed", event.id);
+          break;
+        }
+      }
 
       // Send Pro upgrade confirmation email (best-effort)
       const user = await prisma.user.findUnique({ where: { id: userId } });
@@ -102,8 +159,10 @@ export async function POST(req: NextRequest) {
         periodEnd = getSubscriptionPeriodEnd(stripeSubObj);
       }
 
-      await prisma.subscription.update({
-        where: { stripeCustomerId: customerId },
+      // Status write is ordering-guarded but does not advance lastStripeEventAt
+      // (invoice and subscription events race each other within the same second).
+      await prisma.subscription.updateMany({
+        where: { stripeCustomerId: customerId, ...notNewerThan(event.created, true) },
         data: {
           status: "ACTIVE",
           ...(periodEnd ? { currentPeriodEnd: periodEnd } : {}),
@@ -123,23 +182,41 @@ export async function POST(req: NextRequest) {
           : (stripeSub.customer as Stripe.Customer)?.id;
       if (!customerId) break;
 
+      // deleted is always terminal regardless of the embedded status
       const status =
-        stripeSub.status === "active"
-          ? "ACTIVE"
-          : stripeSub.status === "past_due"
-          ? "PAST_DUE"
-          : "CANCELED";
+        event.type === "customer.subscription.deleted"
+          ? "CANCELED"
+          : mapStripeStatus(stripeSub.status);
+
+      // Ignore events for a subscription that is no longer the one we track
+      // (e.g. a late deleted event for an old subscription after re-subscribing)
+      const current = await prisma.subscription.findUnique({
+        where: { stripeCustomerId: customerId },
+        select: { stripeSubscriptionId: true },
+      });
+      if (!current) break;
+      if (current.stripeSubscriptionId && current.stripeSubscriptionId !== stripeSub.id) {
+        console.log("[stripe-webhook] ignoring event for non-current subscription", event.id);
+        break;
+      }
 
       const subPeriodEnd = getSubscriptionPeriodEnd(stripeSub);
 
-      await prisma.subscription.updateMany({
-        where: { stripeCustomerId: customerId },
+      const applied = await prisma.subscription.updateMany({
+        where: {
+          stripeCustomerId: customerId,
+          ...notNewerThan(event.created, event.type === "customer.subscription.deleted"),
+        },
         data: {
           status,
+          lastStripeEventAt: new Date(event.created * 1000),
           stripeSubscriptionId: stripeSub.id,
           ...(subPeriodEnd ? { currentPeriodEnd: subPeriodEnd } : {}),
         },
       });
+      if (applied.count === 0) {
+        console.log("[stripe-webhook] ignoring stale subscription event", event.id, event.type);
+      }
       break;
     }
 
@@ -151,10 +228,11 @@ export async function POST(req: NextRequest) {
           : (invoice.customer as Stripe.Customer)?.id;
       if (!customerId) break;
 
-      await prisma.subscription.updateMany({
-        where: { stripeCustomerId: customerId },
+      const failed = await prisma.subscription.updateMany({
+        where: { stripeCustomerId: customerId, ...notNewerThan(event.created, true) },
         data: { status: "PAST_DUE" },
       });
+      if (failed.count === 0) break; // stale or unknown customer: no state change, no email
 
       // Send payment-failed email (best-effort)
       const sub = await prisma.subscription.findUnique({
@@ -179,6 +257,4 @@ export async function POST(req: NextRequest) {
       console.log(`[stripe-webhook] unhandled event type: ${event.type}`);
       break;
   }
-
-  return NextResponse.json({ received: true });
 }
