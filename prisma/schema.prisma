@@ -311,3 +311,11 @@ model LaunchNotify {
 
   @@index([blastSentAt])
 }
+
+// Atomic fixed-window counters (send-email abuse limits). One row per key,
+// e.g. "send-email:user:<id>". Updated only via src/lib/send-limit.ts.
+model SendCounter {
+  key         String   @id
+  count       Int      @default(0)
+  windowStart DateTime @default(now())
+}
