@@ -1,9 +1,16 @@
-const DEFAULT_API_BASE = "https://formpilot-brown.vercel.app";
+importScripts("shared.js");
+
+const DEFAULT_API_BASE = FormPilotShared.PRODUCTION_ORIGIN;
+
+// Unpacked builds have no update_url in the manifest; only those may use localhost.
+function isDevBuild() {
+  return !("update_url" in chrome.runtime.getManifest());
+}
 
 async function getApiBase() {
   try {
     const result = await chrome.storage.sync.get("apiBase");
-    return result.apiBase || DEFAULT_API_BASE;
+    return FormPilotShared.normalizeApiBase(result.apiBase, isDevBuild()) || DEFAULT_API_BASE;
   } catch {
     return DEFAULT_API_BASE;
   }
@@ -43,7 +50,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "SET_API_BASE") {
-    chrome.storage.sync.set({ apiBase: message.url })
+    // Only our own extension pages (not content scripts) may change the API base
+    const base = FormPilotShared.normalizeApiBase(message.url, isDevBuild());
+    if (sender.id !== chrome.runtime.id || sender.tab || !base) {
+      sendResponse({ success: false, error: "API base not allowed" });
+      return;
+    }
+    chrome.storage.sync.set({ apiBase: base })
       .then(() => sendResponse({ success: true }))
       .catch((err) => sendResponse({ success: false, error: err.message }));
     return true;

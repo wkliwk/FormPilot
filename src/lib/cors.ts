@@ -5,8 +5,10 @@ import { NextRequest, NextResponse } from "next/server";
  *
  * - In production: the deployed Vercel URL (from NEXT_PUBLIC_APP_URL).
  * - In development: localhost:3300.
- * - Always: any chrome-extension:// origin, so the packed/unpacked
- *   extension can reach the API regardless of its generated ID.
+ * - Extensions: only the IDs listed in EXTENSION_IDS (comma-separated).
+ *   When EXTENSION_IDS is unset, any chrome-extension:// origin is accepted
+ *   outside production only (unpacked dev builds get a random ID). In
+ *   production an unset list means no extension origin is allowed.
  */
 function getAllowedOrigins(): string[] {
   const origins: string[] = [];
@@ -22,13 +24,28 @@ function getAllowedOrigins(): string[] {
   return origins;
 }
 
+function getAllowedExtensionIds(): string[] {
+  return (process.env.EXTENSION_IDS ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
+}
+
+function isAllowedExtensionOrigin(origin: string): boolean {
+  const ids = getAllowedExtensionIds();
+  if (ids.length === 0) return process.env.NODE_ENV !== "production";
+  return ids.some((id) => origin === `chrome-extension://${id}`);
+}
+
 /**
  * Returns true when the given origin should be granted CORS access.
  * Chrome extension origins look like: chrome-extension://<id>
  */
 function isAllowedOrigin(origin: string | null): boolean {
   if (!origin) return false;
-  if (origin.startsWith("chrome-extension://")) return true;
+  if (origin.startsWith("chrome-extension://")) {
+    return isAllowedExtensionOrigin(origin);
+  }
   return getAllowedOrigins().includes(origin);
 }
 

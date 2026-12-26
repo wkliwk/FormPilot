@@ -148,6 +148,8 @@ function scanFields() {
   const fields = [];
 
   elements.forEach((el, index) => {
+    // index stays the position in the unfiltered list so fill/highlight can resolve it
+    if (!FormPilotShared.isSafeToUse(el)) return;
     const label = getFieldLabel(el);
     const field = {
       id: el.id || el.name || `field_${index}`,
@@ -156,7 +158,7 @@ function scanFields() {
       tagName: el.tagName.toLowerCase(),
       placeholder: el.placeholder || "",
       required: el.required || el.getAttribute("aria-required") === "true",
-      value: el.value || "",
+      value: "", // never send field values (may be sensitive); server does not need them
       index: index,
     };
     fields.push(field);
@@ -222,20 +224,14 @@ function highlightFields(analysisData) {
 
   analysisData.forEach((fieldData) => {
     const el = elements[fieldData.index];
-    if (!el) return;
+    if (!el || !FormPilotShared.isSafeToUse(el)) return;
 
     // Add highlight border
     el.classList.add("formpilot-highlight");
     highlightedFields.push(el);
 
     // Create tooltip
-    const tooltip = document.createElement("div");
-    tooltip.className = "formpilot-tooltip";
-    tooltip.innerHTML = `
-      <div class="formpilot-tooltip-header">${fieldData.label}</div>
-      <div class="formpilot-tooltip-body">${fieldData.explanation}</div>
-      <div class="formpilot-tooltip-example"><strong>Example:</strong> ${fieldData.example}</div>
-    `;
+    const tooltip = FormPilotShared.buildTooltip(document, fieldData);
     tooltip.style.display = "none";
 
     document.body.appendChild(tooltip);
@@ -281,18 +277,10 @@ function fillElement(el, fv) {
     fv.skipReason = "no profile match";
     return false;
   }
-  if (el.disabled || el.readOnly) {
-    fv.skipReason = "field locked";
-    return false;
-  }
-  // Skip password and payment card fields (security exclusion)
-  if (
-    el.type === "password" ||
-    el.autocomplete === "cc-number" ||
-    el.autocomplete === "cc-csc" ||
-    el.autocomplete === "cc-exp"
-  ) {
-    fv.skipReason = "unsupported field type";
+  // Skip password, file, hidden/invisible and payment/OTP fields
+  const skipReason = FormPilotShared.getSkipReason(el);
+  if (skipReason) {
+    fv.skipReason = skipReason;
     return false;
   }
 
@@ -382,7 +370,7 @@ function fillFields(fieldValues) {
         const el = newElements[fv.index];
         if (!el || !fv.value) return;
         // Only fill newly visible elements
-        if (el.offsetParent !== null) {
+        if (FormPilotShared.isSafeToUse(el)) {
           if (fillElement(el, fv)) {
             updatedAfterReaction++;
           }
