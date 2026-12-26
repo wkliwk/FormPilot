@@ -283,6 +283,11 @@ function fillElement(el, fv) {
     fv.skipReason = skipReason;
     return false;
   }
+  // Sensitive values are written only after the user confirms that field
+  if (!fv.confirmed && FormPilotShared.isSensitiveField(fv, el)) {
+    fv.skipReason = "needs confirmation";
+    return false;
+  }
 
   if (el.tagName === "SELECT") {
     // React-controlled selects require the native HTMLSelectElement setter
@@ -344,11 +349,32 @@ function fillFields(fieldValues) {
     let filledCount = 0;
     const filledIndices = new Set();
     const skippedFields = [];
+    let needsConfirmation = 0;
 
     fieldValues.forEach((fv) => {
       const el = elements[fv.index];
       if (!el) {
         skippedFields.push({ label: fv.label || "unknown", reason: "no profile match" });
+        return;
+      }
+      if (
+        fv.value &&
+        !FormPilotShared.getSkipReason(el) &&
+        FormPilotShared.isSensitiveField(fv, el)
+      ) {
+        // Ask per field; the full value stays in this closure, not in the page DOM
+        needsConfirmation++;
+        const label = fv.label || getFieldLabel(el) || "field";
+        FormPilotShared.showConfirmPrompt(
+          document,
+          el,
+          label,
+          FormPilotShared.maskPreview(fv.value),
+          () => {
+            fv.confirmed = true;
+            fillElement(el, fv);
+          }
+        );
         return;
       }
       if (fillElement(el, fv)) {
@@ -381,6 +407,7 @@ function fillFields(fieldValues) {
         filled: filledCount,
         updatedAfterReaction,
         skipped: skippedFields.length,
+        needsConfirmation,
         skippedFields,
       });
     }, 500);
