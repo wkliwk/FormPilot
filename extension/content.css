@@ -48,3 +48,30 @@
   color: #64748b;
   font-size: 12px;
 }
+
+/* Per-field confirmation for sensitive values (#459) */
+.formpilot-confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+  padding: 4px 8px;
+  font: 12px/1.4 system-ui, sans-serif;
+  color: #1e293b;
+  background: #eff6ff;
+  border: 1px solid #3b82f6;
+  border-radius: 6px;
+}
+.formpilot-confirm button {
+  padding: 2px 8px;
+  font: inherit;
+  cursor: pointer;
+  border: 1px solid #3b82f6;
+  border-radius: 4px;
+  background: #fff;
+  color: #1d4ed8;
+}
+.formpilot-confirm .formpilot-confirm-fill {
+  background: #3b82f6;
+  color: #fff;
+}

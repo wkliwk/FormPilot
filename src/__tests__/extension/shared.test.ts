@@ -116,3 +116,24 @@ describe("DOM builders", () => {
     expect(summary.querySelector("li strong").textContent).toBe(payload);
   });
 });
+
+describe("sensitive field detection", () => {
+  it.each([
+    [{ label: "x", profileKey: "ssn" }, true],
+    [{ label: "x", profileKey: "annualIncome" }, true],
+    [{ label: "Date of Birth" }, true],
+    [{ label: "Driver's licence no." }, true],
+    [{ label: "Tax ID (TIN)" }, true],
+    [{ label: "Full name", profileKey: "firstName" }, false],
+    [{ label: "Email" }, false],
+  ])("isSensitiveField(%j) = %s", (fv, expected) => {
+    expect(shared.isSensitiveField(fv, null)).toBe(expected);
+  });
+
+  it("masks previews", () => {
+    expect(shared.maskPreview("123456789")).toBe("•••••6789");
+    expect(shared.maskPreview("1234")).toBe("••••");
+    expect(shared.maskPreview("ab")).toBe("••");
+    expect(shared.maskPreview("")).toBe("");
+  });
+});
