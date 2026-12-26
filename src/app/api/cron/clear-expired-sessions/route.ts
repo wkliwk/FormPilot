@@ -54,3 +54,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Internal error" }, { status: 500 });
   }
 }
+
+// Vercel crons call GET — delegate to the POST handler logic (same auth check)
+export async function GET(req: NextRequest) {
+  return POST(req);
+}
