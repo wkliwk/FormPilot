@@ -122,20 +122,41 @@ describe("analyzeFormFields", () => {
     );
   });
 
-  it("throws when Claude returns malformed JSON", async () => {
-    mockCreate.mockResolvedValueOnce(makeClaudeMalformedJsonResponse());
+  // NOTE (#435): these tests were written for the old single-provider
+  // implementation. analyzeFormFields now goes through callTextAI
+  // (src/lib/ai/provider-chain.ts): Groq with 3 backoff retries, then
+  // DeepSeek/Claude/OpenRouter/Gemini fallbacks, and on a parse failure it
+  // calls the AI a second time with a simplified prompt. So (a) a mock using
+  // mockResolvedValueOnce leaves the retry call returning undefined, and
+  // (b) empty content surfaces as "All AI providers failed ..." rather than
+  // "Empty response from AI". Assertions below reflect that behaviour.
+
+  it("throws when Claude returns malformed JSON (after simplified-prompt retry)", async () => {
+    mockCreate.mockResolvedValue(makeClaudeMalformedJsonResponse());
 
     await expect(analyzeFormFields(TAX_FORM_W4_TEXT)).rejects.toThrow(
       "Failed to parse AI response"
     );
+    // First attempt + simplified-prompt retry
+    expect(mockCreate).toHaveBeenCalledTimes(2);
   });
 
-  it("throws when AI returns empty content", async () => {
-    mockCreate.mockResolvedValueOnce(makeClaudeImageResponse());
+  it("throws when every provider returns empty content", async () => {
+    jest.useFakeTimers();
+    try {
+      mockCreate.mockResolvedValue(makeClaudeImageResponse());
 
-    await expect(analyzeFormFields(TAX_FORM_W4_TEXT)).rejects.toThrow(
-      "Empty response from AI"
-    );
+      const assertion = expect(analyzeFormFields(TAX_FORM_W4_TEXT)).rejects.toThrow(
+        /All AI providers failed.*groq: Empty response from Groq/
+      );
+      // Skip Groq's 1s/2s/4s retry backoff
+      await jest.runAllTimersAsync();
+      await assertion;
+      // Groq is retried (initial attempt + 3 retries) before falling through
+      expect(mockCreate).toHaveBeenCalledTimes(4);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("throws when Claude returns valid JSON that fails Zod validation", async () => {
@@ -145,11 +166,12 @@ describe("analyzeFormFields", () => {
       fields: [{ id: "x", label: "X" }], // missing required fields
       estimatedMinutes: 5,
     };
-    mockCreate.mockResolvedValueOnce(makeClaudeResponse(invalidAnalysis));
+    mockCreate.mockResolvedValue(makeClaudeResponse(invalidAnalysis));
 
     await expect(analyzeFormFields(TAX_FORM_W4_TEXT)).rejects.toThrow(
       "Failed to parse AI response"
     );
+    expect(mockCreate).toHaveBeenCalledTimes(2);
   });
 
   it("sends the correct model and max_tokens to Groq", async () => {
@@ -157,10 +179,11 @@ describe("analyzeFormFields", () => {
 
     await analyzeFormFields(TAX_FORM_W4_TEXT);
 
+    // max_tokens is the callTextAI default (8192); 4096 was the old single-provider value.
     expect(mockCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         model: "llama-3.3-70b-versatile",
-        max_tokens: 4096,
+        max_tokens: 8192,
       })
     );
   });
