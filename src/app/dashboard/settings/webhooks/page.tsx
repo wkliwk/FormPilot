@@ -75,28 +75,14 @@ export default function WebhooksPage() {
     }
   }
 
-  async function testWebhook(id: string, url: string) {
+  async function testWebhook(id: string) {
     setTestingId(id);
     setTestResult((prev) => ({ ...prev, [id]: null }));
     try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          event: "form.completed",
-          formId: "test_123",
-          title: "Test Form — FormPilot Webhook",
-          category: "GENERAL",
-          completedAt: new Date().toISOString(),
-          autofillRate: 85,
-          fieldCount: 10,
-          fieldsFilledCount: 8,
-        }),
-        mode: "no-cors",
-        signal: AbortSignal.timeout(5000),
-      });
-      // no-cors means we can't read response, but no error = likely delivered
-      setTestResult((prev) => ({ ...prev, [id]: res.ok || res.type === "opaque" ? "success" : "error" }));
+      // The server sends the test payload (SSRF-guarded); the browser never contacts the URL.
+      const res = await fetch(`/api/webhooks/${id}/test`, { method: "POST" });
+      const data: { delivered?: boolean } = await res.json().catch(() => ({}));
+      setTestResult((prev) => ({ ...prev, [id]: res.ok && data.delivered ? "success" : "error" }));
     } catch {
       setTestResult((prev) => ({ ...prev, [id]: "error" }));
     } finally {
@@ -183,7 +169,7 @@ export default function WebhooksPage() {
               </div>
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => testWebhook(w.id, w.url)}
+                  onClick={() => testWebhook(w.id)}
                   disabled={testingId === w.id}
                   className="text-xs font-medium text-blue-600 hover:text-blue-800 disabled:opacity-40"
                 >
