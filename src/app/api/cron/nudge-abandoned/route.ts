@@ -135,3 +135,9 @@ export async function POST(req: NextRequest) {
   console.log(`[cron/nudge-abandoned] sent=${sent} skipped=${skipped}`);
   return NextResponse.json({ sent, skipped });
 }
+
+// Vercel Cron invokes routes with GET (Authorization: Bearer $CRON_SECRET).
+// Delegate to the POST handler so the secret check is identical; POST stays for manual calls.
+export async function GET(req: NextRequest) {
+  return POST(req);
+}
