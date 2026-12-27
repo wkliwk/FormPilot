@@ -1,4 +1,4 @@
-import sharp from "sharp";
+import sharp, { type Metadata } from "sharp";
 
 export interface PreprocessedImage {
   base64: string;
@@ -74,7 +74,7 @@ export async function preprocessImage(
   const warnings: string[] = [];
 
   // --- Read metadata (validates that the buffer is a readable image) ---
-  let metadata: sharp.Metadata;
+  let metadata: Metadata;
   try {
     metadata = await withTimeout(sharp(buffer).metadata(), SHARP_TIMEOUT_MS);
   } catch (err) {
@@ -151,7 +151,7 @@ export async function preprocessImage(
   }
 
   // --- Read output metadata ---
-  let outputMetadata: sharp.Metadata;
+  let outputMetadata: Metadata;
   try {
     outputMetadata = await withTimeout(
       sharp(outputBuffer).metadata(),
